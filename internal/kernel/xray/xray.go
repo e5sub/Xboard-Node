@@ -571,8 +571,18 @@ func toMemoryUser(proto string, nc *model.NodeSpec, u model.UserSpec) (*protocol
 
 	case "shadowsocks":
 		if strings.HasPrefix(nc.Cipher, "2022-blake3-") {
-			// 2022-blake3 multi-user mode
-			mu.Account = &ss2022.MemoryAccount{Key: u.UUID}
+			// 2022-blake3 multi-user mode.
+			// Upstream (>= v26.11.9) stores the user PSK as fixed-length raw bytes
+			// (MemoryAccount.Key []byte), whereas older forks kept the base64/plain
+			// string form. buildShadowsocks encodes a zero-padded, fixed-length key;
+			// mirror that here so hot-added users match config-parsed users exactly.
+			keyLen := 32
+			if spec, ok := ss2022Methods[nc.Cipher]; ok {
+				keyLen = spec.size
+			}
+			rawKey := make([]byte, keyLen)
+			copy(rawKey, u.UUID)
+			mu.Account = &ss2022.MemoryAccount{Key: rawKey}
 		} else {
 			// Traditional SS — build via getCipher path
 			ct := parseCipherType(nc.Cipher)
@@ -602,7 +612,10 @@ func parseCipherType(cipher string) shadowsocks.CipherType {
 	case "xchacha20-ietf-poly1305", "xchacha20-poly1305":
 		return shadowsocks.CipherType_XCHACHA20_POLY1305
 	case "none", "plain":
-		return shadowsocks.CipherType_NONE
+		// Upstream removed the insecure "none"/plain cipher (no CipherType_NONE).
+		// Return UNKNOWN so AsAccount fails loudly and the user is skipped with a
+		// clear warning, instead of silently connecting with the wrong cipher.
+		return shadowsocks.CipherType_UNKNOWN
 	default:
 		return shadowsocks.CipherType_AES_256_GCM
 	}
